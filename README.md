@@ -67,53 +67,119 @@ jeballto --base-url https://agent.example.com/v1 auth login
 
 ## Quick Start
 
+Create a VM, install macOS, start it, and run a command:
+
 ```bash
-# Check connectivity and authentication
-jeballto health
-jeballto auth status
-
-# Create a VM and capture its ID
-VM_ID=$(jeballto --output json vm create dev-vm \
+VM_ID=$(jeballto --output json vm create dev \
   --cpu 4 --memory 8GB --disk 64GB | jq -r '.id')
-
-# Install macOS from Apple's latest available IPSW
 jeballto vm install start "$VM_ID" --wait
-
-# Start the VM and open GUI
-jeballto vm start "$VM_ID" --wait
-jeballto vm gui open "$VM_ID"
-
-# Run a command over SSH
-jeballto vm execute "$VM_ID" "sw_vers"
-
-# Stop and delete the VM
-jeballto vm stop "$VM_ID" --wait
-jeballto vm delete "$VM_ID" --yes
+jeballto vm start dev
+jeballto vm exec dev -- sw_vers
 ```
 
-## Common Workflows
+Use `--wait` to watch installation progress. A local IPSW path or HTTPS
+URL can be supplied explicitly:
 
-### Create From Image
+```bash
+jeballto vm install start "$VM_ID" --wait --source /path/to/macos.ipsw
+```
+
+Inspect the VM, capture a screenshot, then clean up:
+
+```bash
+jeballto vm get dev
+jeballto vm screenshot dev --output-file dev.png
+jeballto vm stop dev
+jeballto vm delete dev --yes
+```
+
+VM commands accept a name or ID. The installation commands still require the VM ID.
+
+## VM Workflows
+
+### Create From an OCI Image
 
 ```bash
 jeballto image pull registry.example.com/macos:latest
-VM_ID=$(jeballto --output json vm create ci-vm \
-  --image registry.example.com/macos:latest --ephemeral | jq -r '.id')
-jeballto vm start "$VM_ID" --wait
+jeballto vm create ci --image registry.example.com/macos:latest --ephemeral
+jeballto vm start ci
 ```
 
-When creating from an image, custom CPU, memory, or disk values are applied after create.
+Custom CPU, memory, and disk values are applied after image-based creation when
+they are provided.
+
+### Ephemeral VMs
+
+```bash
+jeballto vm create job --image registry.example.com/macos:latest --ephemeral
+jeballto vm create short-lived \
+  --cpu 4 --memory 8GB --disk 64GB \
+  --ephemeral --lifetime 3600
+```
+
+`--lifetime` counts running seconds. An ephemeral VM is deleted after it
+finishes or fails.
+
+Clone settings can be adjusted at creation time:
+
+```bash
+jeballto vm clone dev --name dev-copy --ephemeral --lifetime 3600
+```
+
+### Execute Commands
+
+Pass the command and its arguments after the VM reference. Use `--` before a
+guest command that contains options:
+
+```bash
+jeballto vm exec dev -- uname -a
+jeballto vm exec dev -- softwareupdate --list
+jeballto vm exec dev -- sh -lc 'echo "$HOME" && pwd'
+```
+
+Use `sh -lc` when the guest command needs shell expansion, pipes, redirection,
+or operators such as `&&`.
+
+Human output writes guest stdout directly to stdout and guest stderr directly
+to stderr. The CLI exits with the guest process exit code. JSON and YAML include
+the full execution response, including truncation flags and `exitCode`.
+
+For SSH credentials, prefer `JEBALLTO_SSH_PASSWORD` or `--password-stdin` over a
+command-line password:
+
+```bash
+printf '%s\n' "$SSH_PASSWORD" | \
+  jeballto vm exec --password-stdin dev -- whoami
+```
+
+### Events and GUI Access
+
+```bash
+jeballto vm events dev --limit 50
+jeballto --output jsonl vm events dev --watch
+
+jeballto vm gui open dev
+jeballto vm vnc enable dev
+jeballto vm ssh info dev
+```
+
+Streaming VM events support human output and JSON Lines.
+
+SSH and VNC forwarding listen on all host interfaces. The human-readable
+connection command uses the configured Agent host when the Agent reports a
+loopback address. Restrict forwarded ports with the host firewall on untrusted
+networks.
 
 ### Push VM Image
 
 ```bash
-jeballto vm stop "$VM_ID" --wait
+jeballto vm stop "$VM_ID"
 jeballto image push registry.example.com/macos:backup --vm "$VM_ID"
 ```
 
 `image push` requires exactly one source:
 
-- `--vm "$VM_ID"`
+- `--vm <vm-id>`
 - `--image <image-id>`
 
 ### Long Image Operations
@@ -125,16 +191,7 @@ jeballto image push registry.example.com/macos:backup --vm "$VM_ID" --timeout 72
 
 Without `--timeout`, image operations use no client-side timeout and the API operation timeout is omitted.
 
-### Ephemeral VMs
-
-```bash
-jeballto vm create ci-vm --image registry.example.com/macos:latest --ephemeral
-jeballto vm create short-lived --cpu 4 --memory 8GB --disk 64GB --ephemeral --lifetime 3600
-```
-
-Ephemeral VMs are intended for disposable workloads.
-
-### Jeballtofile
+## Jeballtofile Automation
 
 Run inline steps:
 
@@ -151,6 +208,39 @@ jeballto jeballtofile run --file ./Jeballtofile.yaml --wait
 ```
 
 `--steps` and `--file` are mutually exclusive.
+
+## Agent Configuration
+
+Inspect or update runtime settings:
+
+```bash
+jeballto config get
+
+jeballto config set --log-level debug --retention-days 14
+jeballto config set --timezone UTC
+jeballto config set --system-timezone
+
+jeballto config set --ssh-start 2222 --ssh-end 2223
+jeballto config set --vnc-start 5901 --vnc-end 5902
+jeballto config set --ssh-forwarding
+
+jeballto config set --registry registry.example.com
+jeballto config set --clear-default-registry
+jeballto config set --insecure-registry registry.local
+jeballto config set --clear-insecure-registries
+jeballto config set --blob-transfers 16 --compressions 4
+```
+
+Repeating `--insecure-registry` builds the complete replacement list. It does
+not append to the currently configured list. Networking changes take effect
+after the Jeballto Agent restarts.
+
+Advanced callers can send a partial API config object:
+
+```bash
+jeballto config set --json \
+  '{"images":{"maxParallelImageBlobTransfers":8}}'
+```
 
 ## CLI Configuration
 
@@ -202,6 +292,8 @@ Available environment variables:
 | `JEBALLTO_OUTPUT` | `human`, `json`, `jsonl`, or `yaml` |
 | `JEBALLTO_DETAILS` | Include all fields in human output |
 | `JEBALLTO_AGENT_CONFIG` | Alternate local Agent config path |
+| `JEBALLTO_SSH_PASSWORD` | Password for `vm exec` |
+| `JEBALLTO_REGISTRY_PASSWORD` | Password or token for `registry login` |
 
 The token precedence is `--token`, `JEBALLTO_TOKEN`, then the macOS Keychain.
 
@@ -212,8 +304,8 @@ Select a format with the global `--output` or `-o` option:
 ```bash
 jeballto vm list
 jeballto --output json vm list
-jeballto --output yaml vm list
-jeballto --output jsonl vm list
+jeballto --output yaml vm get dev
+jeballto --output jsonl vm events dev --watch
 ```
 
 | Format | Intended use |
@@ -253,9 +345,14 @@ Common exit statuses:
 | `0` | Command completed successfully. |
 | `1` | API failure, local validation failure, failed terminal state, or partial bulk failure. |
 | `2` | Invalid command syntax or options. |
+| guest code | `vm exec` returns the guest process exit code from 0 through 255. |
 
 `doctor` and `auth status` return 1 when the agent is not ready or authentication
-is not valid.
+is not valid. VM wipe and system reset also return 1 after partial failures.
+
+`system reset soft` preserves downloaded IPSWs, configuration, and logs.
+`system reset hard` also removes the downloaded IPSW cache, configuration, logs,
+credentials, and other Agent state.
 
 Machine-readable errors are emitted on stderr in the selected structured format.
 Use `--debug` only when diagnosing a CLI defect that requires a Python traceback.
@@ -274,6 +371,7 @@ Use `--debug` only when diagnosing a CLI defect that requires a Python traceback
 | `registry` | Sign in to or out of OCI registries. |
 | `config` | Read or update Agent runtime settings. |
 | `jeballtofile` | Run and inspect Jeballtofile blueprints. |
+| `system capabilities` | Inspect host and feature availability. |
 | `system reset` | Delete local Agent state with explicit confirmation. |
 
 Run `jeballto <command> --help` at any level for the complete argument and option

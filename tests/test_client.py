@@ -283,6 +283,26 @@ def test_execute_timeout_sets_body_and_http_timeout() -> None:
     client.close()
 
 
+def test_execute_without_timeout_omits_body_timeout() -> None:
+    """execute without timeout leaves the API default in place."""
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            content=json.dumps({"exitCode": 0, "stdout": "", "stderr": ""}).encode(),
+        )
+
+    client = JeballtoClient(_settings(), transport=httpx.MockTransport(handler))
+    client.execute("abc", "echo hello")
+    body = json.loads(captured[0].content)
+    assert "timeout" not in body
+    assert captured[0].extensions["timeout"]["read"] is None
+    client.close()
+
+
 def test_execute_rejects_timeout_above_api_limit() -> None:
     """execute rejects timeout above OpenAPI documented maximum."""
     client = JeballtoClient(_settings(), transport=_transport({}))
@@ -364,8 +384,8 @@ def test_auth_verify() -> None:
     client.close()
 
 
-def test_clone_vm_ephemeral() -> None:
-    """clone_vm sends ephemeral flag."""
+def test_clone_vm_ephemeral_and_lifetime() -> None:
+    """clone_vm sends ephemeral and lifetime settings."""
     captured: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -377,9 +397,10 @@ def test_clone_vm_ephemeral() -> None:
         )
 
     client = JeballtoClient(_settings(), transport=httpx.MockTransport(handler))
-    client.clone_vm("src", "clone", ephemeral=True)
+    client.clone_vm("src", "clone", ephemeral=True, lifetime_seconds=900)
     body = json.loads(captured[0].content)
     assert body["ephemeral"] is True
+    assert body["lifetimeSeconds"] == 900
     client.close()
 
 
@@ -393,6 +414,28 @@ def test_health_rejects_undocumented_status(status: int) -> None:
 
     assert exc_info.value.status_code == status
     assert exc_info.value.code in {"UNEXPECTED_STATUS", f"HTTP_{status}"}
+    client.close()
+
+
+def test_system_reset_parses_partial_response_returned_with_500() -> None:
+    """A reset response body remains usable when cleanup is partially unsuccessful."""
+    payload = {
+        "mode": "hard",
+        "vmsDeleted": 1,
+        "vmsFailed": 1,
+        "imagesDeleted": 0,
+        "imagesFailed": 0,
+        "configDeleted": True,
+        "logsDeleted": False,
+        "willTerminate": False,
+        "errors": ["Could not delete one VM"],
+        "ipswCacheCleared": False,
+    }
+    client = JeballtoClient(_settings(), transport=_transport(payload, 500))
+
+    result = client.system_reset("hard")
+
+    assert result == payload
     client.close()
 
 

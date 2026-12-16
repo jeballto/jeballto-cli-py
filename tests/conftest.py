@@ -115,7 +115,7 @@ IMAGE_PUSH_RESPONSE = {
 WIPE_RESPONSE = {"deleted": 2, "failed": 0, "errors": None}
 
 SSH_INFO_RESPONSE = {"host": "127.0.0.1", "port": 2222, "status": "ready"}
-VNC_INFO_RESPONSE = {"host": "localhost", "port": 5900, "status": "ready"}
+VNC_INFO_RESPONSE = {"host": "127.0.0.1", "port": 5901, "status": "ready"}
 VNC_DISABLED_RESPONSE = {"host": "127.0.0.1", "port": None, "status": "disabled"}
 GUI_STATUS_RESPONSE = {"vmId": VM_RESPONSE["id"], "guiOpen": True}
 GUI_CLOSED_RESPONSE = {"vmId": VM_RESPONSE["id"], "guiOpen": False}

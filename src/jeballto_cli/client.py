@@ -480,6 +480,7 @@ class JeballtoClient:
         disk: ResourceSize | None = None,
         force: bool = False,
         ephemeral: bool | None = None,
+        lifetime_seconds: int | None = None,
     ) -> JSONValue:
         """Clone a virtual machine.
 
@@ -490,6 +491,8 @@ class JeballtoClient:
             memory: Override memory size (e.g. "8GB").
             disk: Override disk size (e.g. "64GB").
             force: Auto-stop the source VM if it is running.
+            ephemeral: Whether the clone should be disposable.
+            lifetime_seconds: Maximum clone lifetime after its first start.
 
         Returns:
             Cloned VM details.
@@ -506,6 +509,8 @@ class JeballtoClient:
             body["resources"] = resources
         if ephemeral is not None:
             body["ephemeral"] = ephemeral
+        if lifetime_seconds is not None:
+            body["lifetimeSeconds"] = lifetime_seconds
         params: dict[str, Any] = {}
         if force:
             params["force"] = "true"
@@ -533,7 +538,7 @@ class JeballtoClient:
             command: Shell command to run.
             user: SSH user (default ``admin``).
             password: SSH password.
-            timeout: Command timeout in seconds.
+            timeout: Command timeout in seconds. If omitted, the agent uses its default.
 
         Returns:
             Dict with ``exitCode``, ``stdout``, and ``stderr``.
@@ -611,7 +616,7 @@ class JeballtoClient:
             vm_id: VM identifier (UUID).
 
         Returns:
-            Dict with host, port, status, and user.
+            Dict with host, port, and status.
         """
         return self.request("GET", f"/vms/{vm_id}/ssh")
 
@@ -970,9 +975,10 @@ class JeballtoClient:
     def system_reset(self, mode: str) -> JSONValue:
         """Reset the agent to a clean state.
 
-        Soft mode deletes all VMs, images, and IPSW cache but keeps
-        configuration and logs. Hard mode deletes everything and terminates
-        the application process.
+        Soft mode deletes all VMs and images but keeps downloaded IPSWs,
+        configuration, and logs. Hard mode also deletes configuration, logs,
+        secrets, downloaded IPSW cache, and other agent state. It
+        terminates the application process only after complete success.
 
         Args:
             mode: Reset mode - ``'soft'`` or ``'hard'``.
@@ -985,6 +991,7 @@ class JeballtoClient:
             "/system/reset",
             json_body={"mode": mode},
             params={"confirm": "true"},
+            expected_status={200, 500},
         )
 
     def system_capabilities(self) -> JSONValue:
