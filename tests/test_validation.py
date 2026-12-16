@@ -8,8 +8,11 @@ import typer
 from jeballto_cli.ui import forwarding_host, url_host
 from jeballto_cli.validation import (
     MAX_COMMAND_BYTES,
+    MAX_IPSW_PATH_BYTES,
+    MAX_IPSW_SOURCE_BYTES,
     MAX_PASSWORD_BYTES,
     validate_command,
+    validate_ipsw_source,
     validate_keystrokes,
     validate_password,
     validate_registry_host,
@@ -123,6 +126,47 @@ def test_validate_registry_credentials_match_agent_limits() -> None:
     ):
         with pytest.raises(typer.BadParameter):
             validator(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://cdn.example.com/macos.ipsw?token=secret",
+        "/tmp/macos.ipsw",
+        "file:///tmp/macos.ipsw",
+        "file://localhost/tmp/macos.ipsw",
+    ],
+)
+def test_validate_ipsw_source_accepts_supported_sources(value: str) -> None:
+    """HTTPS and absolute local IPSW sources pass local validation."""
+    assert validate_ipsw_source(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "http://cdn.example.com/macos.ipsw",
+        "https://user:secret@cdn.example.com/macos.ipsw",
+        "https://cdn.example.com/macos.ipsw#fragment",
+        "https://cdn.example.com:0/macos.ipsw",
+        "relative/macos.ipsw",
+        "file://remote.example.com/tmp/macos.ipsw",
+    ],
+)
+def test_validate_ipsw_source_rejects_unsafe_sources(value: str) -> None:
+    """Unsafe or ambiguous IPSW sources return a friendly error."""
+    with pytest.raises(typer.BadParameter):
+        validate_ipsw_source(value)
+
+
+def test_validate_ipsw_source_enforces_both_byte_budgets() -> None:
+    """Source and normalized local paths have distinct byte limits."""
+    assert validate_ipsw_source("https://example.com/" + "a" * 4000)
+    with pytest.raises(typer.BadParameter):
+        validate_ipsw_source("/" + "a" * MAX_IPSW_PATH_BYTES)
+    with pytest.raises(typer.BadParameter):
+        validate_ipsw_source("https://example.com/" + "a" * MAX_IPSW_SOURCE_BYTES)
 
 
 @pytest.mark.parametrize(

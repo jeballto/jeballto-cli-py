@@ -542,9 +542,38 @@ def test_vm_help_uses_grouped_gui_and_install(invoke: Any) -> None:
 
 
 def test_vm_install_start(invoke: Any) -> None:
-    """Start macOS installation."""
+    """Start macOS installation and wait by default."""
     result = invoke(["vm", "install", "start", VM_ID])
     assert result.exit_code == 0
+    assert "completed" in result.stdout
+    assert result.stderr == ""
+
+
+def test_vm_install_start_detach(invoke: Any) -> None:
+    """Detached installation returns its initial status immediately."""
+    result = invoke(["--output", "json", "vm", "install", "start", VM_ID, "--detach"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["status"] == "completed"
+    assert result.stderr == ""
+
+
+def test_vm_install_rejects_insecure_ipsw_source(invoke: Any) -> None:
+    """Install rejects HTTP before resolving the VM or contacting the Agent."""
+    result = invoke(
+        [
+            "vm",
+            "install",
+            "start",
+            "missing-vm",
+            "--ipsw",
+            "http://cdn.example.com/macos.ipsw",
+        ]
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "does not allow HTTP" in result.stderr
 
 
 def test_vm_install_status(invoke: Any) -> None:
@@ -552,6 +581,65 @@ def test_vm_install_status(invoke: Any) -> None:
     result = invoke(["vm", "install", "status", VM_ID])
     assert result.exit_code == 0
     assert "completed" in result.output.lower() or "complete" in result.output.lower()
+
+
+def test_vm_install_status_by_name(invoke: Any) -> None:
+    """Install commands accept a unique VM name."""
+    result = invoke(["vm", "install", "status", "test-vm"])
+    assert result.exit_code == 0
+    assert "completed" in result.output.lower() or "complete" in result.output.lower()
+
+
+def test_vm_install_wait_by_name(invoke: Any) -> None:
+    result = invoke(["--output", "json", "vm", "install", "wait", "test-vm"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["status"] == "completed"
+    assert result.stderr == ""
+
+
+def test_vm_install_status_is_a_snapshot(invoke: Any) -> None:
+    help_result = invoke(["vm", "install", "status", "--help"])
+    assert help_result.exit_code == 0
+    assert "snapshot" in help_result.stdout
+    assert "--watch" not in help_result.stdout
+    assert invoke(["vm", "install", "status", VM_ID, "--watch"]).exit_code == 2
+
+
+@pytest.mark.parametrize("terminal_status", ["not_started", "failed", "cancelled", "interrupted"])
+@pytest.mark.parametrize("command", ["start", "wait"])
+def test_vm_install_non_success_terminal_states_return_one(
+    monkeypatch: pytest.MonkeyPatch,
+    terminal_status: str,
+    command: str,
+) -> None:
+    """Every non-success install terminal state exits promptly with status one."""
+    initial = {
+        "vmId": VM_ID,
+        "status": "installing",
+        "progress": 0.25,
+        "message": "Installing.",
+    }
+    final = {
+        "vmId": VM_ID,
+        "status": terminal_status,
+        "progress": 0.25,
+        "message": "Installation did not complete.",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(202, json=initial)
+        assert request.url.path.endswith("/install/status")
+        return httpx.Response(200, json=final)
+
+    result = _invoke_with_handler(
+        monkeypatch,
+        ["--output", "json", "vm", "install", command, VM_ID],
+        handler,
+    )
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["status"] == terminal_status
 
 
 def test_vm_leftover_commands_are_removed(invoke: Any) -> None:
