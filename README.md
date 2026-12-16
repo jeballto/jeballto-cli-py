@@ -1,104 +1,94 @@
 # jeballto-cli
 
-Command-line client for the Jeballto VM Agent API.
-
-Use it to manage macOS VMs, OCI VM images, registry credentials, agent config, and Jeballtofile executions from a terminal.
+`jeballto` is the command-line client for the Jeballto VM Agent. It manages
+macOS virtual machines, OCI images, registry credentials, agent settings, and
+Jeballtofile automation from a terminal or CI job.
 
 > [!IMPORTANT]
-> Jeballto and this CLI are currently in public beta. Some functionality may be incomplete, unstable, or change in breaking ways before a stable release. Pin versions for critical workflows and review release notes before upgrading.
+> Jeballto and this CLI are currently in public beta. Pin versions in critical
+> workflows and review release notes before upgrading.
 
 ## Requirements
 
-- Python 3.14+
+- Apple Silicon Mac
+- macOS 26.0+
+- Python 3.11+
 - Running Jeballto VM Agent
-- Apple Silicon Mac with macOS 26.0+ for VM operations
+
+Some examples use `jq` to extract IDs from JSON output.
 
 ## Installation
 
-Run from source:
+Install the CLI from a local checkout with `uv`:
 
 ```bash
 git clone https://github.com/jeballto/jeballto-cli-py.git
 cd jeballto-cli-py
+uv tool install .
+jeballto --version
+```
+
+For development, run it directly in the project environment:
+
+```bash
+uv sync --dev
 uv run jeballto --help
-uv run jeballto health
 ```
 
-## Configuration
+## First Run
 
-Settings resolve in this order:
+Copy the API token from the Jeballto menu-bar app, then run:
 
-1. CLI flags
-2. Environment variables
-3. `~/.config/jeballto-cli/config.toml`
-4. Jeballto Agent config at `~/Library/Application Support/Jeballto/config.json`
-5. Built-in defaults
-
-Minimal config:
-
-```toml
-[client]
-base_url = "http://localhost:8011/v1"
-token = "your-token-here"
-output = "table"
+```bash
+jeballto auth login
+jeballto doctor
+jeballto vm list
 ```
 
-Optional client timeout:
+`auth login` prompts without displaying the token, verifies it against the
+selected agent, and stores it in the macOS Keychain. The saved credential is
+scoped to the agent base URL. Tokens are never stored in the CLI config file.
+For local HTTP URLs, `localhost` and `127.0.0.1` share a saved token at the
+same port and API path. Use `JEBALLTO_TOKEN` to authenticate in CI without
+accessing the login Keychain.
 
-```toml
-[client]
-timeout = 3600
+Use these commands to inspect or remove the saved credential:
+
+```bash
+jeballto auth status
+jeballto auth logout
 ```
 
-Unset timeout means no client-side request timeout. Operation-specific flags such as `image pull --timeout 3600` are still sent to the API and also bound the HTTP request with a small response cushion.
+For a remote or non-default agent, select the URL before logging in:
 
-Useful environment variables:
-
-| Variable | Description |
-|---|---|
-| `JEBALLTO_BASE_URL` | Agent API base URL |
-| `JEBALLTO_TOKEN` | Bearer token |
-| `JEBALLTO_TIMEOUT` | Client request timeout in seconds; unset means unlimited |
-| `JEBALLTO_OUTPUT` | `table`, `json`, or `yaml` |
-| `JEBALLTO_INSECURE` | Disable TLS certificate verification |
-
-Global flags:
-
-```text
---base-url, -u    Agent API base URL
---token, -t       Bearer token
---output, -o      table, json, or yaml
---timeout         Client request timeout in seconds
---insecure, -k    Disable TLS verification
---config, -c      Config file path
---version         Print version
+```bash
+jeballto --base-url https://agent.example.com/v1 auth login
 ```
-
-Use `jeballto <command> --help` for complete Typer-generated help.
 
 ## Quick Start
 
 ```bash
 # Check connectivity and authentication
 jeballto health
-jeballto auth verify
+jeballto auth status
 
-# Create a VM
-jeballto vm create dev-vm --cpu 4 --memory 8GB --disk 64GB
+# Create a VM and capture its ID
+VM_ID=$(jeballto --output json vm create dev-vm \
+  --cpu 4 --memory 8GB --disk 64GB | jq -r '.id')
 
 # Install macOS from Apple's latest available IPSW
-jeballto vm install start <vm-id> --wait
+jeballto vm install start "$VM_ID" --wait
 
 # Start the VM and open GUI
-jeballto vm start <vm-id> --wait
-jeballto vm gui open <vm-id>
+jeballto vm start "$VM_ID" --wait
+jeballto vm gui open "$VM_ID"
 
 # Run a command over SSH
-jeballto vm execute <vm-id> "sw_vers"
+jeballto vm execute "$VM_ID" "sw_vers"
 
 # Stop and delete the VM
-jeballto vm stop <vm-id> --wait
-jeballto vm delete <vm-id> --yes
+jeballto vm stop "$VM_ID" --wait
+jeballto vm delete "$VM_ID" --yes
 ```
 
 ## Common Workflows
@@ -107,8 +97,9 @@ jeballto vm delete <vm-id> --yes
 
 ```bash
 jeballto image pull registry.example.com/macos:latest
-jeballto vm create ci-vm --image registry.example.com/macos:latest --ephemeral
-jeballto vm start <vm-id> --wait
+VM_ID=$(jeballto --output json vm create ci-vm \
+  --image registry.example.com/macos:latest --ephemeral | jq -r '.id')
+jeballto vm start "$VM_ID" --wait
 ```
 
 When creating from an image, custom CPU, memory, or disk values are applied after create.
@@ -116,20 +107,20 @@ When creating from an image, custom CPU, memory, or disk values are applied afte
 ### Push VM Image
 
 ```bash
-jeballto vm stop <vm-id> --wait
-jeballto image push registry.example.com/macos:backup --vm <vm-id>
+jeballto vm stop "$VM_ID" --wait
+jeballto image push registry.example.com/macos:backup --vm "$VM_ID"
 ```
 
 `image push` requires exactly one source:
 
-- `--vm <vm-id>`
+- `--vm "$VM_ID"`
 - `--image <image-id>`
 
 ### Long Image Operations
 
 ```bash
 jeballto image pull registry.example.com/macos:latest --timeout 3600
-jeballto image push registry.example.com/macos:backup --vm <vm-id> --timeout 7200
+jeballto image push registry.example.com/macos:backup --vm "$VM_ID" --timeout 7200
 ```
 
 Without `--timeout`, image operations use no client-side timeout and the API operation timeout is omitted.
@@ -161,40 +152,138 @@ jeballto jeballtofile run --file ./Jeballtofile.yaml --wait
 
 `--steps` and `--file` are mutually exclusive.
 
-## Command Groups
+## CLI Configuration
 
-| Group | Purpose |
+Settings resolve in this order:
+
+1. Global command-line flags
+2. Environment variables
+3. `~/.config/jeballto-cli/config.toml`
+4. Local Jeballto Agent config at `~/Library/Application Support/Jeballto/config.json`
+5. Built-in defaults
+
+The local agent config is used only to discover its host and port when no base
+URL was selected earlier. A URL without a scheme receives `http://`, and a URL
+without a path receives `/v1`.
+
+Minimal CLI config:
+
+```toml
+[client]
+base_url = "http://localhost:8011/v1"
+output = "human"
+details = false
+insecure = false
+```
+
+When upgrading from beta.1, remove `client.token` and use `jeballto auth login`
+or `JEBALLTO_TOKEN`. Rename `client.timeout` to `client.request_timeout`,
+`JEBALLTO_TIMEOUT` to `JEBALLTO_REQUEST_TIMEOUT`, and the global `--timeout`
+flag to `--request-timeout`. Replace `output = "table"` with `output = "human"`.
+
+An optional request timeout applies to each API request:
+
+```toml
+[client]
+request_timeout = 30
+```
+
+Omitting `request_timeout` leaves requests unbounded apart from operation-level
+timeouts. The HTTP connection phase still has its own safety limit.
+
+Available environment variables:
+
+| Variable | Purpose |
 |---|---|
-| `health` | Check agent status |
-| `auth` | Verify configured token |
-| `vm` | VM create, update, lifecycle, SSH execution, GUI, VNC, events |
-| `image` | OCI image list, pull, push, delete, wipe |
-| `registry` | OCI registry login and logout |
-| `config` | Read or update agent runtime config |
-| `jeballtofile` | Run and inspect blueprint executions |
-| `system` | Agent reset operations |
+| `JEBALLTO_BASE_URL` | Agent API base URL |
+| `JEBALLTO_TOKEN` | API token for the current process |
+| `JEBALLTO_REQUEST_TIMEOUT` | Per-request timeout in seconds |
+| `JEBALLTO_INSECURE` | Disable TLS certificate verification |
+| `JEBALLTO_OUTPUT` | `human`, `json`, `jsonl`, or `yaml` |
+| `JEBALLTO_DETAILS` | Include all fields in human output |
+| `JEBALLTO_AGENT_CONFIG` | Alternate local Agent config path |
 
-Common aliases:
+The token precedence is `--token`, `JEBALLTO_TOKEN`, then the macOS Keychain.
 
-- `vm ls`, `vm show`, `vm rm`, `vm exec`
-- `image ls`, `image show`, `image rm`
-- `jeballtofile ls`
+## Output Contract
 
-## Output
+Select a format with the global `--output` or `-o` option:
 
 ```bash
 jeballto vm list
 jeballto --output json vm list
 jeballto --output yaml vm list
+jeballto --output jsonl vm list
 ```
 
-`table` is default. Use `json` or `yaml` for scripts.
+| Format | Intended use |
+|---|---|
+| `human` | Concise, colored terminal output. This is the default. |
+| `json` | One formatted JSON document for scripts and API inspection. |
+| `jsonl` | One compact JSON value per line, especially for streams. |
+| `yaml` | One YAML document for readable structured output. |
+
+Pipe stdout to tools such as `jq` when using structured output. CLI errors go to stderr.
+
+Use `--details` to include less common API fields in human output. Structured
+formats preserve the complete response regardless of this setting.
+
+## Automation and Exit Codes
+
+Pass `--yes` to approve destructive actions explicitly in scripts.
+
+```bash
+vm_id=$(jeballto --output json vm create ci \
+  --cpu 4 --memory 8GB --disk 64GB | jq -r '.id')
+
+jeballto --no-input --output json vm delete "$vm_id" --yes
+```
+
+To authenticate in CI without writing to Keychain, pass the token directly
+to the command:
+
+```bash
+JEBALLTO_TOKEN="$TOKEN" jeballto --no-input --output json vm list
+```
+
+Common exit statuses:
+
+| Status | Meaning |
+|---|---|
+| `0` | Command completed successfully. |
+| `1` | API failure, local validation failure, failed terminal state, or partial bulk failure. |
+| `2` | Invalid command syntax or options. |
+
+`doctor` and `auth status` return 1 when the agent is not ready or authentication
+is not valid.
+
+Machine-readable errors are emitted on stderr in the selected structured format.
+Use `--debug` only when diagnosing a CLI defect that requires a Python traceback.
+
+## Command Map
+
+| Command | Purpose |
+|---|---|
+| `health` | Check whether the agent is reachable. |
+| `doctor` | Diagnose URL, connection, authentication, and virtualization. |
+| `auth login/status/logout` | Manage and verify the API token in Keychain. |
+| `vm` | Create, inspect, clone, update, and control VMs. |
+| `vm install` | Start or observe macOS installation. |
+| `vm ssh`, `vm vnc`, `vm gui` | Manage remote and local VM access. |
+| `image` | Inspect local images and start pull or push transfers. |
+| `registry` | Sign in to or out of OCI registries. |
+| `config` | Read or update Agent runtime settings. |
+| `jeballtofile` | Run and inspect Jeballtofile blueprints. |
+| `system reset` | Delete local Agent state with explicit confirmation. |
+
+Run `jeballto <command> --help` at any level for the complete argument and option
+reference.
 
 ## Development
 
 ```bash
 uv sync --dev
-uv run jeballto --help
+uv run ruff format --check .
 uv run ruff check .
 uv run mypy
 uv run pytest
@@ -202,4 +291,5 @@ uv run pytest
 
 ## License
 
-See [LICENSE](LICENSE).
+This project is licensed under the Mozilla Public License 2.0. See
+[LICENSE](LICENSE).
