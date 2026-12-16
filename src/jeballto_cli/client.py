@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -13,6 +15,7 @@ JSONValue = dict[str, Any] | list[Any] | str | int | float | bool | bytes | None
 ResourceSize = str | int
 REQUEST_TIMEOUT_CUSHION = 30.0
 VM_EXECUTE_MAX_TIMEOUT = 600
+IMAGE_OPERATION_MAX_TIMEOUT = 604_800
 
 
 def _operation_request_timeout(
@@ -27,6 +30,30 @@ def _operation_request_timeout(
     if max_timeout is not None and timeout > max_timeout:
         raise ValueError(f"timeout must be between 1 and {max_timeout} seconds")
     return timeout + REQUEST_TIMEOUT_CUSHION
+
+
+def _combine_image_operation_cancellations(*responses: JSONValue) -> JSONValue:
+    """Combine typed image operation cancellation responses."""
+    cancelled = 0
+    tasks_cancelled = 0
+    operations: list[Any] = []
+    for response in responses:
+        if not isinstance(response, dict):
+            continue
+        raw_cancelled = response.get("cancelled")
+        raw_tasks_cancelled = response.get("tasksCancelled")
+        raw_operations = response.get("operations")
+        if isinstance(raw_cancelled, int):
+            cancelled += raw_cancelled
+        if isinstance(raw_tasks_cancelled, int):
+            tasks_cancelled += raw_tasks_cancelled
+        if isinstance(raw_operations, list):
+            operations.extend(raw_operations)
+    return {
+        "cancelled": cancelled,
+        "tasksCancelled": tasks_cancelled,
+        "operations": operations,
+    }
 
 
 class APIError(Exception):
@@ -86,6 +113,9 @@ class JeballtoClient:
             "verify": not settings.insecure,
             "headers": headers,
         }
+        self._status_transport = (
+            transport if isinstance(transport, httpx.AsyncBaseTransport) else None
+        )
         self._client = httpx.Client(**self._client_options, transport=transport)
 
     # -- context manager ---------------------------------------------------
@@ -151,6 +181,31 @@ class JeballtoClient:
             raise self._request_error(exc, request_timeout=request_timeout) from exc
 
         return self._decode_response(response, expected_status, expect_binary)
+
+    @asynccontextmanager
+    async def status_reader(
+        self,
+        path: str,
+        *,
+        fallback_path: str | None = None,
+    ) -> AsyncIterator[Callable[[], Awaitable[JSONValue]]]:
+        """Open a cancellable status reader for the duration of a watch."""
+        async with httpx.AsyncClient(
+            **self._client_options, transport=self._status_transport
+        ) as client:
+
+            async def read_status() -> JSONValue:
+                nonlocal path, fallback_path
+                try:
+                    response = await client.get(path)
+                    if response.status_code == 404 and fallback_path is not None:
+                        path, fallback_path = fallback_path, None
+                        response = await client.get(path)
+                except httpx.HTTPError as exc:
+                    raise self._request_error(exc) from exc
+                return self._decode_response(response)
+
+            yield read_status
 
     @staticmethod
     def _request_error(exc: httpx.HTTPError, *, request_timeout: float | None = None) -> APIError:
@@ -801,21 +856,142 @@ class JeballtoClient:
         """
         return self.request("DELETE", "/images", params={"confirm": "true"})
 
-    def pull_image(self, reference: str, *, timeout: int | None = None) -> JSONValue:
+    def pull_image(
+        self,
+        reference: str,
+        *,
+        timeout: int | None = None,
+        async_: bool = False,
+    ) -> JSONValue:
         """Pull an OCI image from a registry.
 
         Args:
             reference: Image reference (e.g. ``registry.example.com/image:tag``).
             timeout: Optional timeout in seconds.
+            async_: Start the operation in the background.
 
         Returns:
-            Pull result dict with reference, status, digest, and image.
+            Image operation status dict.
         """
         body: dict[str, Any] = {"reference": reference}
         if timeout is not None:
+            _operation_request_timeout(timeout, max_timeout=IMAGE_OPERATION_MAX_TIMEOUT)
             body["timeout"] = timeout
-        request_timeout = _operation_request_timeout(timeout)
-        return self.request("POST", "/images/pull", json_body=body, request_timeout=request_timeout)
+        if async_:
+            body["async"] = True
+        request_timeout = (
+            None
+            if async_
+            else _operation_request_timeout(
+                timeout,
+                max_timeout=IMAGE_OPERATION_MAX_TIMEOUT,
+            )
+        )
+        return self.request(
+            "POST",
+            "/images/pull",
+            json_body=body,
+            expected_status=202 if async_ else 200,
+            request_timeout=request_timeout,
+        )
+
+    def list_image_operations(
+        self,
+        *,
+        type_: str | None = None,
+        active_only: bool = True,
+    ) -> JSONValue:
+        """List asynchronous image operations.
+
+        Args:
+            type_: Optional operation type, ``pull`` or ``push``.
+            active_only: Whether to show only non-terminal operations.
+
+        Returns:
+            Dict with operations, total, activeOnly, and optional type.
+        """
+        if type_ is not None:
+            return self._list_typed_image_operations(type_, active_only=active_only)
+
+        pull_data = self._list_typed_image_operations("pull", active_only=active_only)
+        push_data = self._list_typed_image_operations("push", active_only=active_only)
+        operations = []
+        if isinstance(pull_data, dict) and isinstance(pull_data.get("operations"), list):
+            operations.extend(pull_data["operations"])
+        if isinstance(push_data, dict) and isinstance(push_data.get("operations"), list):
+            operations.extend(push_data["operations"])
+        operations.sort(
+            key=lambda item: str(item.get("startedAt", "")) if isinstance(item, dict) else "",
+            reverse=True,
+        )
+        return {
+            "operations": operations,
+            "total": len(operations),
+            "activeOnly": active_only,
+            "type": None,
+        }
+
+    def _list_typed_image_operations(self, type_: str, *, active_only: bool) -> JSONValue:
+        """List image operations for one operation type."""
+        return self.request(
+            "GET",
+            f"/images/{type_}/operations",
+            params={"activeOnly": str(active_only).lower()},
+        )
+
+    def image_operation(self, operation_id: str, *, type_: str | None = None) -> JSONValue:
+        """Get status for an asynchronous image operation.
+
+        Args:
+            operation_id: Image operation ID.
+            type_: Optional operation type, ``pull`` or ``push``.
+
+        Returns:
+            Image operation status dict.
+        """
+        if type_ is not None:
+            return self.request("GET", f"/images/{type_}/operations/{operation_id}")
+        try:
+            return self.image_operation(operation_id, type_="pull")
+        except APIError as exc:
+            if exc.status_code != 404:
+                raise
+        return self.image_operation(operation_id, type_="push")
+
+    def cancel_image_operation(self, operation_id: str, *, type_: str | None = None) -> JSONValue:
+        """Cancel an asynchronous image operation.
+
+        Args:
+            operation_id: Image operation ID.
+            type_: Optional operation type, ``pull`` or ``push``.
+
+        Returns:
+            Terminal image operation status dict.
+        """
+        if type_ is not None:
+            return self.request("DELETE", f"/images/{type_}/operations/{operation_id}")
+        try:
+            return self.cancel_image_operation(operation_id, type_="pull")
+        except APIError as exc:
+            if exc.status_code != 404:
+                raise
+        return self.cancel_image_operation(operation_id, type_="push")
+
+    def cancel_image_operations(self, *, type_: str | None = None) -> JSONValue:
+        """Cancel active asynchronous image operations.
+
+        Args:
+            type_: Optional operation type, ``pull`` or ``push``.
+
+        Returns:
+            Dict with cancellation counts and final operation statuses.
+        """
+        if type_ is not None:
+            return self.request("DELETE", f"/images/{type_}/operations")
+
+        pull_data = self.request("DELETE", "/images/pull/operations")
+        push_data = self.request("DELETE", "/images/push/operations")
+        return _combine_image_operation_cancellations(pull_data, push_data)
 
     def push_image(
         self,
@@ -823,6 +999,7 @@ class JeballtoClient:
         *,
         source: str,
         timeout: int | None = None,
+        async_: bool = False,
     ) -> JSONValue:
         """Push an image to an OCI registry.
 
@@ -830,15 +1007,32 @@ class JeballtoClient:
             reference: Target image reference.
             source: Push source in the format ``'vm:<uuid>'`` or ``'image:<uuid>'``.
             timeout: Optional timeout in seconds.
+            async_: Start the operation in the background.
 
         Returns:
-            Push result dict with reference, status, digest, and image.
+            Image operation status dict.
         """
         body: dict[str, Any] = {"reference": reference, "source": source}
         if timeout is not None:
+            _operation_request_timeout(timeout, max_timeout=IMAGE_OPERATION_MAX_TIMEOUT)
             body["timeout"] = timeout
-        request_timeout = _operation_request_timeout(timeout)
-        return self.request("POST", "/images/push", json_body=body, request_timeout=request_timeout)
+        if async_:
+            body["async"] = True
+        request_timeout = (
+            None
+            if async_
+            else _operation_request_timeout(
+                timeout,
+                max_timeout=IMAGE_OPERATION_MAX_TIMEOUT,
+            )
+        )
+        return self.request(
+            "POST",
+            "/images/push",
+            json_body=body,
+            expected_status=202 if async_ else 200,
+            request_timeout=request_timeout,
+        )
 
     # -- registries ---------------------------------------------------------
 

@@ -98,18 +98,29 @@ IMAGE_RESPONSE = {
 
 IMAGE_LIST_RESPONSE = {"images": [IMAGE_RESPONSE], "total": 1, "limit": 100, "offset": 0}
 
-IMAGE_PULL_RESPONSE = {
-    "reference": "registry.example.com/image:latest",
-    "status": "pulled",
-    "digest": "sha256:abc123",
-    "image": IMAGE_RESPONSE,
-}
+IMAGE_OPERATION_ID = "880e8400-e29b-41d4-a716-446655440000"
 
-IMAGE_PUSH_RESPONSE = {
+IMAGE_OPERATION_RESPONSE = {
+    "operationId": IMAGE_OPERATION_ID,
+    "statusUrl": f"/v1/images/pull/operations/{IMAGE_OPERATION_ID}",
+    "type": "pull",
     "reference": "registry.example.com/image:latest",
-    "status": "pushed",
+    "source": None,
+    "status": "completed",
+    "stage": None,
+    "progress": 1.0,
+    "stageProgress": None,
+    "averageSpeedMBps": 12.5,
+    "chunksCompleted": 4,
+    "chunksTotal": 4,
+    "bytesCompleted": 1024000,
+    "bytesTotal": 1024000,
+    "startedAt": "2026-01-01T00:00:00Z",
+    "updatedAt": "2026-01-01T00:01:00Z",
+    "completedAt": "2026-01-01T00:01:00Z",
     "digest": "sha256:abc123",
     "image": IMAGE_RESPONSE,
+    "error": None,
 }
 
 WIPE_RESPONSE = {"deleted": 2, "failed": 0, "errors": None}
@@ -266,8 +277,6 @@ DEFAULT_ROUTES: dict[tuple[str, str], tuple[Any, int]] = {
     ("POST", "/vms"): (VM_RESPONSE, 201),
     ("GET", "/vms"): (VM_LIST_RESPONSE, 200),
     ("DELETE", "/vms"): (WIPE_RESPONSE, 200),
-    ("POST", "/images/pull"): (IMAGE_PULL_RESPONSE, 200),
-    ("POST", "/images/push"): (IMAGE_PUSH_RESPONSE, 200),
     ("GET", "/images"): (IMAGE_LIST_RESPONSE, 200),
     ("DELETE", "/images"): (WIPE_RESPONSE, 200),
     ("POST", "/registries/login"): (REGISTRY_LOGIN_RESPONSE, 200),
@@ -346,6 +355,31 @@ def _build_transport() -> httpx.MockTransport:
             data["ipswCacheCleared"] = mode == "hard"
             return _json_response(data, 200)
 
+        if method == "POST" and path in {"/images/pull", "/images/push"}:
+            payload: dict[str, Any] = {}
+            if request.content:
+                loaded = json.loads(request.content)
+                if isinstance(loaded, dict):
+                    payload = loaded
+            is_pull = path == "/images/pull"
+            operation_data = dict(IMAGE_OPERATION_RESPONSE)
+            operation_data["type"] = "pull" if is_pull else "push"
+            operation_data["statusUrl"] = (
+                f"/v1/images/{'pull' if is_pull else 'push'}/operations/{IMAGE_OPERATION_ID}"
+            )
+            if not is_pull:
+                operation_data["source"] = f"vm:{VM_RESPONSE['id']}"
+                operation_data["stage"] = "uploading"
+            if payload.get("async") is True:
+                operation_data["status"] = "started"
+                operation_data["progress"] = 0.0
+                operation_data["stageProgress"] = 0.0 if not is_pull else None
+                operation_data["completedAt"] = None
+                operation_data["digest"] = None
+                operation_data["image"] = None
+                return _json_response(operation_data, 202)
+            return _json_response(operation_data, 200)
+
         # Exact match
         key = (method, path)
         if key in DEFAULT_ROUTES:
@@ -381,6 +415,44 @@ def _build_transport() -> httpx.MockTransport:
                 if data is None:
                     return httpx.Response(status_code=status)
                 return _json_response(data, status)
+
+        # Image operation routes: /images/{pull|push}/operations[/...]
+        if (
+            len(parts) >= 3
+            and parts[0] == "images"
+            and parts[1] in {"pull", "push"}
+            and parts[2] == "operations"
+        ):
+            operation_data = dict(IMAGE_OPERATION_RESPONSE)
+            operation_data["type"] = parts[1]
+            operation_data["statusUrl"] = f"/v1/images/{parts[1]}/operations/{IMAGE_OPERATION_ID}"
+            if parts[1] == "push":
+                operation_data["type"] = "push"
+                operation_data["source"] = f"vm:{VM_RESPONSE['id']}"
+                operation_data["stage"] = "uploading"
+            if len(parts) == 3 and method == "GET":
+                data = {
+                    "operations": [operation_data],
+                    "total": 1,
+                    "activeOnly": request.url.params.get("activeOnly", "true") != "false",
+                    "type": parts[1],
+                }
+                return _json_response(data, 200)
+            if len(parts) == 3 and method == "DELETE":
+                operation_data["status"] = "cancelled"
+                operation_data["error"] = "Cancelled by user."
+                data = {
+                    "cancelled": 1,
+                    "tasksCancelled": 1,
+                    "operations": [operation_data],
+                }
+                return _json_response(data, 200)
+            if len(parts) == 4 and method == "GET":
+                return _json_response(operation_data, 200)
+            if len(parts) == 4 and method == "DELETE":
+                operation_data["status"] = "cancelled"
+                operation_data["error"] = "Cancelled by user."
+                return _json_response(operation_data, 200)
 
         # Image routes: /images/{uuid}
         if len(parts) == 2 and parts[0] == "images":

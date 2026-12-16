@@ -70,18 +70,17 @@ jeballto --base-url https://agent.example.com/v1 auth login
 Create a VM, install macOS, start it, and run a command:
 
 ```bash
-VM_ID=$(jeballto --output json vm create dev \
-  --cpu 4 --memory 8GB --disk 64GB | jq -r '.id')
-jeballto vm install start "$VM_ID" --wait
+jeballto vm create dev --cpu 4 --memory 8GB --disk 64GB
+jeballto vm install start dev
 jeballto vm start dev
 jeballto vm exec dev -- sw_vers
 ```
 
-Use `--wait` to watch installation progress. A local IPSW path or HTTPS
+Installation waits and displays progress by default. A local IPSW path or HTTPS
 URL can be supplied explicitly:
 
 ```bash
-jeballto vm install start "$VM_ID" --wait --source /path/to/macos.ipsw
+jeballto vm install start dev --ipsw /path/to/macos.ipsw
 ```
 
 Inspect the VM, capture a screenshot, then clean up:
@@ -93,7 +92,44 @@ jeballto vm stop dev
 jeballto vm delete dev --yes
 ```
 
-VM commands accept a name or ID. The installation commands still require the VM ID.
+Commands that select an existing VM accept a VM name or ID. Commands that select
+an existing local image accept an OCI reference or image ID. An ambiguous name
+or reference produces a clear error with the matching IDs.
+
+## Long-Running Operations
+
+These commands wait by default:
+
+- `vm install start`
+- `image pull`
+- `image push`
+
+Use `--detach` to return after submission. The response includes the operation
+ID needed to inspect it later.
+
+```bash
+OPERATION_ID=$(jeballto --output json image pull \
+  registry.example.com/macos:latest --detach | jq -r '.operationId')
+jeballto image operation list --active
+jeballto image operation wait "$OPERATION_ID"
+
+jeballto vm install start dev --detach
+jeballto vm install wait dev
+```
+
+`--timeout` on an image transfer is the agent-side transfer budget.
+`--wait-timeout` only limits how long the CLI watches an operation. Reaching a
+watch timeout does not cancel work on the agent.
+
+Ctrl-C stops watching with exit code 130 and prints a command to resume.
+If you selected a remote Agent with `--base-url` or `--config`, include
+the same option when resuming.
+
+In a terminal, human output shows progress and elapsed time on stderr.
+Structured output prints the final result without progress messages.
+
+`vm install status VM` shows one snapshot. `vm install wait VM` watches
+until completion.
 
 ## VM Workflows
 
@@ -170,26 +206,36 @@ connection command uses the configured Agent host when the Agent reports a
 loopback address. Restrict forwarded ports with the host firewall on untrusted
 networks.
 
-### Push VM Image
+## Image and Registry Workflows
+
+Sign in without placing a registry password or token in shell history:
 
 ```bash
-jeballto vm stop "$VM_ID"
-jeballto image push registry.example.com/macos:backup --vm "$VM_ID"
+printf '%s\n' "$REGISTRY_TOKEN" | \
+  jeballto registry login ghcr.io --username "$REGISTRY_USER" --password-stdin
 ```
 
-`image push` requires exactly one source:
-
-- `--vm <vm-id>`
-- `--image <image-id>`
-
-### Long Image Operations
+Pull an image, then push a VM or another local image:
 
 ```bash
-jeballto image pull registry.example.com/macos:latest --timeout 3600
-jeballto image push registry.example.com/macos:backup --vm "$VM_ID" --timeout 7200
+jeballto image pull ghcr.io/example/macos:latest
+jeballto image push ghcr.io/example/macos:backup --vm dev
+jeballto image push ghcr.io/example/macos:copy \
+  --image ghcr.io/example/macos:latest
 ```
 
-Without `--timeout`, image operations use no client-side timeout and the API operation timeout is omitted.
+Exactly one of `--vm` or `--image` is required by `image push`.
+
+Background transfer commands live under `image operation`:
+
+```bash
+jeballto image operation list
+jeballto image operation list --type pull --active
+jeballto image operation get "$OPERATION_ID"
+jeballto image operation wait "$OPERATION_ID" --type pull
+jeballto image operation cancel "$OPERATION_ID"
+jeballto image operation cancel --all --type pull --yes
+```
 
 ## Jeballtofile Automation
 
@@ -315,7 +361,8 @@ jeballto --output jsonl vm events dev --watch
 | `jsonl` | One compact JSON value per line, especially for streams. |
 | `yaml` | One YAML document for readable structured output. |
 
-Pipe stdout to tools such as `jq` when using structured output. CLI errors go to stderr.
+Pipe stdout to tools such as `jq` when using structured output. Errors and
+progress from the shared watcher go to stderr.
 
 Use `--details` to include less common API fields in human output. Structured
 formats preserve the complete response regardless of this setting.
@@ -345,10 +392,12 @@ Common exit statuses:
 | `0` | Command completed successfully. |
 | `1` | API failure, local validation failure, failed terminal state, or partial bulk failure. |
 | `2` | Invalid command syntax or options. |
+| `130` | The user interrupted a watch or long-running command with Ctrl-C. |
 | guest code | `vm exec` returns the guest process exit code from 0 through 255. |
 
 `doctor` and `auth status` return 1 when the agent is not ready or authentication
-is not valid. VM wipe and system reset also return 1 after partial failures.
+is not valid. Wipe and reset commands also return 1 if only part of the requested
+work succeeded.
 
 `system reset soft` preserves downloaded IPSWs, configuration, and logs.
 `system reset hard` also removes the downloaded IPSW cache, configuration, logs,
@@ -368,6 +417,7 @@ Use `--debug` only when diagnosing a CLI defect that requires a Python traceback
 | `vm install` | Start or observe macOS installation. |
 | `vm ssh`, `vm vnc`, `vm gui` | Manage remote and local VM access. |
 | `image` | Inspect local images and start pull or push transfers. |
+| `image operation` | List, inspect, wait for, or cancel transfers. |
 | `registry` | Sign in to or out of OCI registries. |
 | `config` | Read or update Agent runtime settings. |
 | `jeballtofile` | Run and inspect Jeballtofile blueprints. |
