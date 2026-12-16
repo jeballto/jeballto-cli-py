@@ -1154,7 +1154,8 @@ class JeballtoClient:
     def cancel_jeballtofile(self, execution_id: str) -> JSONValue:
         """Request cancellation of a running Jeballtofile execution.
 
-        The current step will finish before execution halts.
+        The agent marks the run and current step as cancelled, then requests
+        cooperative task cancellation.
 
         Args:
             execution_id: Execution identifier (UUID).

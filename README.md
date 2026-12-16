@@ -103,15 +103,21 @@ These commands wait by default:
 - `vm install start`
 - `image pull`
 - `image push`
+- `run start`
+- `run cancel`
 
 Use `--detach` to return after submission. The response includes the operation
-ID needed to inspect it later.
+or run ID needed to inspect it later.
 
 ```bash
 OPERATION_ID=$(jeballto --output json image pull \
   registry.example.com/macos:latest --detach | jq -r '.operationId')
 jeballto image operation list --active
 jeballto image operation wait "$OPERATION_ID"
+
+RUN_ID=$(jeballto --output json run start \
+  --file ./Jeballtofile.yaml --detach | jq -r '.id')
+jeballto run wait "$RUN_ID"
 
 jeballto vm install start dev --detach
 jeballto vm install wait dev
@@ -239,21 +245,35 @@ jeballto image operation cancel --all --type pull --yes
 
 ## Jeballtofile Automation
 
+Start a run from YAML or JSON:
+
+```bash
+jeballto run start --file ./Jeballtofile.yaml
+```
+
+Each run creates a new VM, then executes the blueprint steps. The optional
+`VM_NAME` argument overrides the file's `name` field. The command waits for
+completion by default; use `--detach` to return the run ID immediately.
+
 Run inline steps:
 
 ```bash
-jeballto jeballtofile run dev-vm \
-  --steps '[{"type":"start"},{"type":"execute","command":"echo hello"}]' \
-  --wait
+jeballto run start blueprint-vm \
+  --steps '[{"type":"install"},{"type":"start"},{"type":"execute","command":"echo hello"}]'
 ```
 
-Run from disk:
+Inspect or control an existing run using its `RUN_ID`:
 
 ```bash
-jeballto jeballtofile run --file ./Jeballtofile.yaml --wait
+jeballto run list
+jeballto run get "$RUN_ID"
+jeballto run wait "$RUN_ID"
+jeballto run cancel "$RUN_ID"
+jeballto run delete "$RUN_ID" --yes
 ```
 
-`--steps` and `--file` are mutually exclusive.
+`run cancel` waits for the Agent to report a terminal status. Use
+`run cancel --detach` to return as soon as the Agent accepts the request.
 
 ## Agent Configuration
 
@@ -369,7 +389,8 @@ formats preserve the complete response regardless of this setting.
 
 ## Automation and Exit Codes
 
-Pass `--yes` to approve destructive actions explicitly in scripts.
+Use `--no-input` to disable terminal prompts and `--yes` to approve a
+destructive action explicitly.
 
 ```bash
 vm_id=$(jeballto --output json vm create ci \
@@ -420,7 +441,7 @@ Use `--debug` only when diagnosing a CLI defect that requires a Python traceback
 | `image operation` | List, inspect, wait for, or cancel transfers. |
 | `registry` | Sign in to or out of OCI registries. |
 | `config` | Read or update Agent runtime settings. |
-| `jeballtofile` | Run and inspect Jeballtofile blueprints. |
+| `run` | Submit and manage Jeballtofile runs. |
 | `system capabilities` | Inspect host and feature availability. |
 | `system reset` | Delete local Agent state with explicit confirmation. |
 

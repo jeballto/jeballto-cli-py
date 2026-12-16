@@ -16,10 +16,25 @@ MAX_IPSW_SOURCE_BYTES = 8_192
 MAX_IPSW_PATH_BYTES = 4_096
 MAX_KEYSTROKE_SEQUENCES = 1_000
 MAX_KEYSTROKE_CHARACTERS = 10_000
+MAX_JEBALLTOFILE_STEPS = 1_000
+
 _SSH_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$")
 _REGISTRY_LABEL_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _VM_NAME_PATTERN = regex.compile(r"[\p{L}\p{M}\p{N}_. -]+")
 _GRAPHEME_PATTERN = regex.compile(r"\X")
+_STEP_FIELDS = frozenset({"keystrokes", "command", "user", "password", "timeout", "seconds"})
+_STEP_TYPES = frozenset(
+    {
+        "install",
+        "start",
+        "stop",
+        "gui-open",
+        "gui-close",
+        "keystrokes",
+        "execute",
+        "wait",
+    }
+)
 
 
 def require_int_range(
@@ -271,6 +286,148 @@ def validate_ipsw_source(value: str | None, *, name: str = "--source") -> str | 
 
     _validate_local_ipsw_path(value, name=name)
     return value
+
+
+def validate_jeballtofile(
+    name: str,
+    steps: list[dict[str, object]],
+    *,
+    source: str | None,
+) -> None:
+    """Validate a complete Jeballtofile before creating any VM."""
+    validate_vm_name(name, name="VM name")
+    if not steps:
+        raise typer.BadParameter("A Jeballtofile must contain at least one step.")
+    if len(steps) > MAX_JEBALLTOFILE_STEPS:
+        raise typer.BadParameter(
+            f"A Jeballtofile can contain at most {MAX_JEBALLTOFILE_STEPS} steps."
+        )
+
+    step_types: list[str] = []
+    for index, step in enumerate(steps, start=1):
+        step_type = step.get("type")
+        if not isinstance(step_type, str) or step_type not in _STEP_TYPES:
+            supported = ", ".join(sorted(_STEP_TYPES))
+            raise typer.BadParameter(
+                f"Step {index} has an invalid type. Supported types: {supported}.",
+                param_hint="steps",
+            )
+        step_types.append(step_type)
+
+    install_count = step_types.count("install")
+    if install_count > 1:
+        raise typer.BadParameter("A Jeballtofile can contain at most one install step.")
+    if source is not None and install_count != 1:
+        raise typer.BadParameter(
+            "--source requires exactly one install step.", param_hint="--source"
+        )
+    validate_ipsw_source(source, name="--source")
+
+    for index, (step, step_type) in enumerate(zip(steps, step_types, strict=True), start=1):
+        _validate_jeballtofile_step(index, step_type, step)
+
+    state = "created"
+    for index, step_type in enumerate(step_types, start=1):
+        required_state = {
+            "install": "created",
+            "start": "stopped",
+            "stop": "running",
+            "gui-open": "running",
+            "keystrokes": "running",
+            "execute": "running",
+        }.get(step_type)
+        if required_state is not None and state != required_state:
+            raise typer.BadParameter(
+                f"Step {index} '{step_type}' requires VM state {required_state}, "
+                f"but the blueprint state is {state}.",
+                param_hint="steps",
+            )
+        if step_type == "install":
+            state = "stopped"
+        elif step_type == "start":
+            state = "running"
+        elif step_type == "stop":
+            state = "stopped"
+
+
+def _validate_jeballtofile_step(
+    index: int,
+    step_type: str,
+    step: dict[str, object],
+) -> None:
+    allowed = {
+        "install": frozenset(),
+        "start": frozenset(),
+        "stop": frozenset(),
+        "gui-open": frozenset(),
+        "gui-close": frozenset(),
+        "keystrokes": frozenset({"keystrokes"}),
+        "execute": frozenset({"command", "user", "password", "timeout"}),
+        "wait": frozenset({"seconds"}),
+    }[step_type]
+    unexpected = sorted(
+        field for field in _STEP_FIELDS if step.get(field) is not None and field not in allowed
+    )
+    if unexpected:
+        fields = ", ".join(unexpected)
+        raise typer.BadParameter(
+            f"Step {index} '{step_type}' does not accept: {fields}.",
+            param_hint="steps",
+        )
+
+    if step_type == "keystrokes":
+        values = step.get("keystrokes")
+        if not isinstance(values, list):
+            raise typer.BadParameter(
+                f"Step {index} 'keystrokes' requires a non-empty keystrokes array.",
+                param_hint="steps",
+            )
+        validate_keystrokes(values, name=f"step {index} keystrokes")
+    elif step_type == "execute":
+        command = step.get("command")
+        if not isinstance(command, str):
+            raise typer.BadParameter(
+                f"Step {index} 'execute' requires a command string.",
+                param_hint="steps",
+            )
+        validate_command(command, name=f"step {index} command")
+        user = step.get("user")
+        if user is not None:
+            if not isinstance(user, str):
+                raise typer.BadParameter(
+                    f"Step {index} user must be a string.",
+                    param_hint="steps",
+                )
+            validate_ssh_username(user, name=f"step {index} user")
+        password = step.get("password")
+        if password is not None:
+            if not isinstance(password, str):
+                raise typer.BadParameter(
+                    f"Step {index} password must be a string.",
+                    param_hint="steps",
+                )
+            validate_password(password, name=f"step {index} password")
+        timeout = step.get("timeout")
+        if timeout is not None:
+            _require_step_integer(timeout, index=index, field="timeout", minimum=1, maximum=600)
+    elif step_type == "wait":
+        seconds = step.get("seconds")
+        _require_step_integer(seconds, index=index, field="seconds", minimum=1, maximum=300)
+
+
+def _require_step_integer(
+    value: object,
+    *,
+    index: int,
+    field: str,
+    minimum: int,
+    maximum: int,
+) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+        raise typer.BadParameter(
+            f"Step {index} {field} must be an integer from {minimum} to {maximum}.",
+            param_hint="steps",
+        )
 
 
 def _validate_local_ipsw_path(value: str, *, name: str) -> None:

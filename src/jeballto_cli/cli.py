@@ -47,8 +47,8 @@ app.add_typer(registry_app, name="registry", help="Sign in to image registries."
 app.add_typer(config_app, name="config", help="View or change agent settings.")
 app.add_typer(
     jeballtofile_app,
-    name="jeballtofile",
-    help="Run and inspect Jeballtofile blueprints.",
+    name="run",
+    help="Run Jeballtofile blueprints and manage their executions.",
 )
 app.add_typer(system_app, name="system", help="Inspect host features or reset local state.")
 

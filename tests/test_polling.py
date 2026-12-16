@@ -20,7 +20,7 @@ from jeballto_cli.client import JeballtoClient
 from jeballto_cli.errors import CLIError
 from jeballto_cli.polling import watch_status
 from jeballto_cli.settings import OutputFormat, Settings, TokenSource
-from tests.conftest import IMAGE_RESPONSE, VM_RESPONSE
+from tests.conftest import IMAGE_RESPONSE, JEBALLTOFILE_RESPONSE, VM_RESPONSE
 
 
 def context_for(output: OutputFormat = OutputFormat.HUMAN, *, terminal: bool = False) -> CliContext:
@@ -229,6 +229,7 @@ def test_tty_handles_unknown_progress_and_long_stage(monkeypatch: pytest.MonkeyP
             ["vm", "install", "wait", VM_RESPONSE["id"]],
             "vm install wait",
         ),
+        (["run", "wait", JEBALLTOFILE_RESPONSE["id"]], "run wait"),
     ],
 )
 def test_all_workflows_interrupt_consistently(
@@ -246,6 +247,7 @@ def test_all_workflows_interrupt_consistently(
 
     monkeypatch.setattr(httpx.AsyncClient, "get", interrupt)
     monkeypatch.setattr(JeballtoClient, "cancel_image_operation", unexpected_cancel)
+    monkeypatch.setattr(JeballtoClient, "cancel_jeballtofile", unexpected_cancel)
     result = invoke(["--output", output, *command])
     assert result.exit_code == 130
     assert result.stdout == ""

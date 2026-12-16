@@ -13,6 +13,7 @@ from jeballto_cli.validation import (
     MAX_PASSWORD_BYTES,
     validate_command,
     validate_ipsw_source,
+    validate_jeballtofile,
     validate_keystrokes,
     validate_password,
     validate_registry_host,
@@ -167,6 +168,71 @@ def test_validate_ipsw_source_enforces_both_byte_budgets() -> None:
         validate_ipsw_source("/" + "a" * MAX_IPSW_PATH_BYTES)
     with pytest.raises(typer.BadParameter):
         validate_ipsw_source("https://example.com/" + "a" * MAX_IPSW_SOURCE_BYTES)
+
+
+def test_validate_jeballtofile_accepts_current_lifecycle() -> None:
+    """A valid install, start, execute workflow passes."""
+    validate_jeballtofile(
+        "dev",
+        [
+            {"type": "install"},
+            {"type": "start"},
+            {"type": "execute", "command": "echo hello", "user": "admin"},
+            {"type": "stop"},
+        ],
+        source="/tmp/macos.ipsw",
+    )
+
+
+def test_validate_jeballtofile_accepts_null_optional_fields_on_every_step() -> None:
+    """Codable treats explicit nulls like omitted optional step fields."""
+    empty_fields = dict.fromkeys(
+        ("keystrokes", "command", "user", "password", "timeout", "seconds")
+    )
+    steps: list[dict[str, object]] = [
+        {"type": "install"},
+        {"type": "start"},
+        {"type": "gui-open"},
+        {"type": "keystrokes", "keystrokes": ["hello"]},
+        {"type": "execute", "command": "echo hello"},
+        {"type": "gui-close"},
+        {"type": "stop"},
+        {"type": "wait", "seconds": 1},
+    ]
+    validate_jeballtofile("dev", [empty_fields | step for step in steps], source=None)
+
+
+@pytest.mark.parametrize(
+    "field", ["keystrokes", "command", "user", "password", "timeout", "seconds"]
+)
+@pytest.mark.parametrize("value", [False, 0, "", []])
+def test_validate_jeballtofile_rejects_non_null_unexpected_fields(
+    field: str, value: object
+) -> None:
+    """Falsy values must not be mistaken for absent optional fields."""
+    with pytest.raises(typer.BadParameter, match="does not accept"):
+        validate_jeballtofile("dev", [{"type": "install", field: value}], source=None)
+
+
+@pytest.mark.parametrize(
+    ("steps", "source"),
+    [
+        ([{"type": "start"}], None),
+        ([{"type": "install"}, {"type": "install"}], None),
+        ([{"type": "install", "command": "echo no"}], None),
+        ([{"type": "install"}, {"type": "execute", "command": "echo no"}], None),
+        ([{"type": "install"}, {"type": "wait", "seconds": 0}], None),
+        ([{"type": "install"}], "/tmp/macos.ipsw\n"),
+        ([{"type": "wait", "seconds": 1}], "/tmp/macos.ipsw"),
+    ],
+)
+def test_validate_jeballtofile_rejects_invalid_blueprints(
+    steps: list[dict[str, object]],
+    source: str | None,
+) -> None:
+    """Blueprint structure, fields, source, and lifecycle fail locally."""
+    with pytest.raises(typer.BadParameter):
+        validate_jeballtofile("dev", steps, source=source)
 
 
 @pytest.mark.parametrize(

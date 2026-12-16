@@ -75,4 +75,4 @@ def test_help_flag(invoke: Any) -> None:
     assert result.exit_code == 0
     assert "Manage Jeballto VMs, images, config, and automation." in result.stdout
     assert "doctor" in result.stdout
-    assert "jeballtofile" in result.stdout
+    assert "run" in result.stdout
