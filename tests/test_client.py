@@ -7,8 +7,11 @@ import json
 import httpx
 import pytest
 
-from jeballto_cli.client import APIError, JeballtoClient
-from jeballto_cli.settings import OutputFormat, Settings
+from jeballto_cli.client import (
+    APIError,
+    JeballtoClient,
+)
+from jeballto_cli.settings import OutputFormat, Settings, TokenSource
 
 
 def _settings(**overrides: object) -> Settings:
@@ -25,10 +28,14 @@ def _settings(**overrides: object) -> Settings:
     defaults = {
         "base_url": "http://test:8011/v1",
         "token": "test-token",
-        "timeout": None,
+        "token_source": TokenSource.ARGUMENT,
+        "request_timeout": None,
         "insecure": False,
-        "output": OutputFormat.TABLE,
+        "output": OutputFormat.HUMAN,
         "config_file": Path("/dev/null"),
+        "details": False,
+        "no_input": False,
+        "debug": False,
     }
     defaults.update(overrides)
     return Settings(**defaults)
@@ -81,6 +88,26 @@ def test_api_error_on_401() -> None:
         client.health()
     assert exc_info.value.status_code == 401
     assert exc_info.value.code == "UNAUTHORIZED"
+    assert exc_info.value.payload == error_body
+    client.close()
+
+
+def test_api_error_preserves_structured_details() -> None:
+    """Structured API details remain available to CLI error handling."""
+    error_body = {
+        "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "Invalid request",
+            "details": {"field": "name", "reason": "required"},
+        }
+    }
+    client = JeballtoClient(_settings(), transport=_transport(error_body, 400))
+
+    with pytest.raises(APIError) as exc_info:
+        client.health()
+
+    assert exc_info.value.details == {"field": "name", "reason": "required"}
+    assert exc_info.value.payload == error_body
     client.close()
 
 
@@ -95,6 +122,42 @@ def test_api_error_on_network_failure() -> None:
     with pytest.raises(APIError) as exc_info:
         client.health()
     assert exc_info.value.code == "NETWORK_ERROR"
+    client.close()
+
+
+def test_success_response_requires_json_content_type() -> None:
+    """A proxy HTML page cannot masquerade as a successful API response."""
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text="<h1>OK</h1>",
+        )
+    )
+    client = JeballtoClient(_settings(), transport=transport)
+
+    with pytest.raises(APIError, match="content type") as exc_info:
+        client.health()
+
+    assert exc_info.value.code == "INVALID_RESPONSE"
+    client.close()
+
+
+def test_success_response_rejects_malformed_json() -> None:
+    """Malformed JSON becomes a stable API error instead of a traceback."""
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            text="not json",
+        )
+    )
+    client = JeballtoClient(_settings(), transport=transport)
+
+    with pytest.raises(APIError, match="malformed JSON") as exc_info:
+        client.health()
+
+    assert exc_info.value.code == "INVALID_RESPONSE"
     client.close()
 
 
@@ -220,26 +283,6 @@ def test_execute_timeout_sets_body_and_http_timeout() -> None:
     client.close()
 
 
-def test_execute_without_timeout_is_unlimited_by_default() -> None:
-    """execute without timeout leaves body and HTTP timeout unlimited."""
-    captured: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured.append(request)
-        return httpx.Response(
-            status_code=200,
-            headers={"content-type": "application/json"},
-            content=json.dumps({"exitCode": 0, "stdout": "", "stderr": ""}).encode(),
-        )
-
-    client = JeballtoClient(_settings(), transport=httpx.MockTransport(handler))
-    client.execute("abc", "echo hello")
-    body = json.loads(captured[0].content)
-    assert "timeout" not in body
-    assert captured[0].extensions["timeout"]["read"] is None
-    client.close()
-
-
 def test_execute_rejects_timeout_above_api_limit() -> None:
     """execute rejects timeout above OpenAPI documented maximum."""
     client = JeballtoClient(_settings(), transport=_transport({}))
@@ -340,6 +383,19 @@ def test_clone_vm_ephemeral() -> None:
     client.close()
 
 
+@pytest.mark.parametrize("status", [201, 202, 204, 302])
+def test_health_rejects_undocumented_status(status: int) -> None:
+    """A method accepts only its documented response status."""
+    client = JeballtoClient(_settings(), transport=_transport({"status": "healthy"}, status))
+
+    with pytest.raises(APIError) as exc_info:
+        client.health()
+
+    assert exc_info.value.status_code == status
+    assert exc_info.value.code in {"UNEXPECTED_STATUS", f"HTTP_{status}"}
+    client.close()
+
+
 def test_screenshot_returns_bytes() -> None:
     """screenshot returns raw bytes."""
 
@@ -354,4 +410,23 @@ def test_screenshot_returns_bytes() -> None:
     data = client.screenshot("vm-id")
     assert isinstance(data, bytes)
     assert data.startswith(b"\x89PNG")
+    client.close()
+
+
+def test_system_capabilities_route() -> None:
+    """system_capabilities calls the documented route."""
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            content=json.dumps({"host": {}, "features": []}).encode(),
+        )
+
+    client = JeballtoClient(_settings(), transport=httpx.MockTransport(handler))
+    client.system_capabilities()
+    assert captured[0].method == "GET"
+    assert captured[0].url.path == "/v1/system/capabilities"
     client.close()

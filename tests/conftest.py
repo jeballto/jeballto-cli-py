@@ -26,22 +26,40 @@ VM_RESPONSE = {
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "name": "test-vm",
     "state": "stopped",
-    "resources": {"cpuCount": 4, "memorySize": "8GB", "diskSize": "64GB"},
-    "network": {"macAddress": "aa:bb:cc:dd:ee:ff"},
+    "resources": {
+        "cpuCount": 4,
+        "memorySize": 8 * 1024**3,
+        "diskSize": 64 * 1024**3,
+    },
+    "network": {
+        "macAddress": "aa:bb:cc:dd:ee:ff",
+        "sshPort": None,
+        "vncPort": None,
+        "natIP": None,
+    },
     "guiOpen": False,
     "ephemeral": False,
+    "uptime": None,
+    "lifetimeSeconds": None,
+    "expiresAt": None,
     "createdAt": "2026-01-01T00:00:00Z",
+    "updatedAt": "2026-01-01T00:00:00Z",
 }
 
 AUTH_VERIFY_RESPONSE = {"status": "ok"}
 
-VM_LIST_RESPONSE = {"vms": [VM_RESPONSE], "total": 1, "limit": None, "offset": None}
+VM_LIST_RESPONSE = {"vms": [VM_RESPONSE], "total": 1, "limit": 100, "offset": 0}
 
 VM_STATE_RESPONSE = {"state": "running", "uptime": 120}
 
 EVENTS_RESPONSE = {
     "events": [
-        {"timestamp": "2026-01-01T00:00:00Z", "type": "VM_CREATED", "vmId": VM_RESPONSE["id"]},
+        {
+            "timestamp": "2026-01-01T00:00:00Z",
+            "type": "VM_CREATED",
+            "vmId": VM_RESPONSE["id"],
+            "data": {"name": VM_RESPONSE["name"]},
+        },
     ],
     "total": 1,
 }
@@ -51,6 +69,8 @@ EXECUTE_RESPONSE = {
     "exitCode": 0,
     "stdout": "hello\n",
     "stderr": "",
+    "stdoutTruncated": False,
+    "stderrTruncated": False,
 }
 
 KEYSTROKES_RESPONSE = {
@@ -65,9 +85,18 @@ IMAGE_RESPONSE = {
     "digest": "sha256:abc123",
     "localPath": "/path/to/image",
     "size": 1024000,
+    "resources": {
+        "cpuCount": 4,
+        "memorySize": 8 * 1024**3,
+        "diskSize": 64 * 1024**3,
+    },
+    "formatVersion": 1,
+    "pulledAt": "2026-01-01T00:00:00Z",
+    "pushedAt": None,
+    "metadata": {"source": "test"},
 }
 
-IMAGE_LIST_RESPONSE = {"images": [IMAGE_RESPONSE], "total": 1, "limit": None, "offset": None}
+IMAGE_LIST_RESPONSE = {"images": [IMAGE_RESPONSE], "total": 1, "limit": 100, "offset": 0}
 
 IMAGE_PULL_RESPONSE = {
     "reference": "registry.example.com/image:latest",
@@ -83,29 +112,55 @@ IMAGE_PUSH_RESPONSE = {
     "image": IMAGE_RESPONSE,
 }
 
-WIPE_RESPONSE = {"deleted": 2, "failed": 0}
+WIPE_RESPONSE = {"deleted": 2, "failed": 0, "errors": None}
 
-SSH_INFO_RESPONSE = {"host": "localhost", "port": 2222, "status": "ready", "user": "admin"}
+SSH_INFO_RESPONSE = {"host": "127.0.0.1", "port": 2222, "status": "ready"}
 VNC_INFO_RESPONSE = {"host": "localhost", "port": 5900, "status": "ready"}
+VNC_DISABLED_RESPONSE = {"host": "127.0.0.1", "port": None, "status": "disabled"}
 GUI_STATUS_RESPONSE = {"vmId": VM_RESPONSE["id"], "guiOpen": True}
+GUI_CLOSED_RESPONSE = {"vmId": VM_RESPONSE["id"], "guiOpen": False}
 
 INSTALL_STATUS_RESPONSE = {
     "vmId": VM_RESPONSE["id"],
     "status": "completed",
     "progress": 1.0,
+    "phaseProgress": 1.0,
     "message": "Installation complete.",
+    "phase": "completed",
+    "bytesDownloaded": 1024,
+    "bytesTotal": 1024,
+    "downloadSpeed": 1024,
 }
 
 CONFIG_RESPONSE = {
-    "api": {"port": 8011, "host": "0.0.0.0", "enableHTTPS": False},
-    "logging": {"level": "info"},
-    "networking": {"sshPortRangeStart": 2200, "sshPortRangeEnd": 2300},
+    "api": {"port": 8011, "host": "0.0.0.0", "maxConcurrentRequests": 100},
+    "logging": {
+        "level": "info",
+        "enableFileLogging": True,
+        "retentionDays": 7,
+        "maxTotalSize": "2GB",
+        "timezone": None,
+    },
+    "networking": {
+        "sshPortRangeStart": 2200,
+        "sshPortRangeEnd": 2300,
+        "autoEnableSSHForwarding": True,
+        "vncPortRangeStart": 5901,
+        "vncPortRangeEnd": 5902,
+    },
+    "images": {
+        "defaultRegistry": None,
+        "insecureRegistries": [],
+        "maxParallelImageBlobTransfers": 16,
+        "maxParallelImageCompressions": 4,
+        "maxParallelImageDecompressions": 2,
+        "maxParallelImageDiskWrites": 1,
+    },
 }
 
 REGISTRY_LOGIN_RESPONSE = {
     "registry": "registry.example.com",
     "status": "authenticated",
-    "message": "Login succeeded.",
 }
 
 SUCCESS_RESPONSE = {"success": True, "message": "Done."}
@@ -115,7 +170,7 @@ JEBALLTOFILE_RESPONSE = {
     "vmId": VM_RESPONSE["id"],
     "status": "running",
     "currentStep": 0,
-    "totalSteps": 2,
+    "totalSteps": 3,
     "message": "Execution started.",
 }
 
@@ -124,10 +179,11 @@ JEBALLTOFILE_STATUS_RESPONSE = {
     "vmId": VM_RESPONSE["id"],
     "status": "completed",
     "currentStep": 2,
-    "totalSteps": 2,
+    "totalSteps": 3,
     "stepResults": [
-        {"step": 0, "type": "start", "status": "completed", "message": None},
-        {"step": 1, "type": "execute", "status": "completed", "message": None},
+        {"step": 0, "type": "install", "status": "completed", "message": None},
+        {"step": 1, "type": "start", "status": "completed", "message": None},
+        {"step": 2, "type": "execute", "status": "completed", "message": None},
     ],
     "error": None,
 }
@@ -138,16 +194,45 @@ JEBALLTOFILE_LIST_RESPONSE = {
 }
 
 SYSTEM_RESET_RESPONSE = {
+    "ipswCacheCleared": False,
     "mode": "soft",
     "vmsDeleted": 2,
     "vmsFailed": 0,
     "imagesDeleted": 1,
     "imagesFailed": 0,
-    "ipswCacheCleared": True,
     "configDeleted": False,
     "logsDeleted": False,
     "willTerminate": False,
     "errors": None,
+}
+
+SYSTEM_CAPABILITIES_RESPONSE = {
+    "host": {
+        "architecture": "arm64",
+        "macOSVersion": "26.5",
+        "virtualizationSupported": True,
+        "maxConcurrentVMs": 2,
+    },
+    "features": [
+        {
+            "id": "macOSVirtualization",
+            "status": "available",
+            "enabled": True,
+            "lifecycle": "stable",
+            "minimumOS": "26.0",
+            "deprecation": None,
+            "reason": None,
+        },
+        {
+            "id": "ociImagePackaging",
+            "status": "available",
+            "enabled": True,
+            "lifecycle": "development",
+            "minimumOS": "26.0",
+            "deprecation": None,
+            "reason": None,
+        },
+    ],
 }
 
 # -- route table type -------------------------------------------------------
@@ -177,6 +262,7 @@ DEFAULT_ROUTES: dict[tuple[str, str], tuple[Any, int]] = {
     ("GET", "/health"): (HEALTH_RESPONSE, 200),
     ("GET", "/config"): (CONFIG_RESPONSE, 200),
     ("PATCH", "/config"): (CONFIG_RESPONSE, 200),
+    ("GET", "/system/capabilities"): (SYSTEM_CAPABILITIES_RESPONSE, 200),
     ("POST", "/vms"): (VM_RESPONSE, 201),
     ("GET", "/vms"): (VM_LIST_RESPONSE, 200),
     ("DELETE", "/vms"): (WIPE_RESPONSE, 200),
@@ -208,12 +294,12 @@ DEFAULT_VM_ROUTES: dict[tuple[str, str], tuple[Any, int]] = {
     ("GET", "install/status"): (INSTALL_STATUS_RESPONSE, 200),
     ("GET", "ssh"): (SSH_INFO_RESPONSE, 200),
     ("POST", "ssh"): (SSH_INFO_RESPONSE, 200),
-    ("DELETE", "ssh"): ({"status": "disabled"}, 200),
+    ("DELETE", "ssh"): ({"host": "127.0.0.1", "port": None, "status": "disabled"}, 200),
     ("GET", "vnc"): (VNC_INFO_RESPONSE, 200),
     ("POST", "vnc"): (VNC_INFO_RESPONSE, 200),
-    ("DELETE", "vnc"): (VNC_INFO_RESPONSE, 200),
+    ("DELETE", "vnc"): (VNC_DISABLED_RESPONSE, 200),
     ("POST", "gui"): (GUI_STATUS_RESPONSE, 200),
-    ("DELETE", "gui"): (GUI_STATUS_RESPONSE, 200),
+    ("DELETE", "gui"): (GUI_CLOSED_RESPONSE, 200),
     ("GET", "gui"): (GUI_STATUS_RESPONSE, 200),
     ("GET", "screenshot"): (b"\x89PNG\r\n", 200),
     ("PATCH", "update"): (VM_RESPONSE, 200),
@@ -257,6 +343,7 @@ def _build_transport() -> httpx.MockTransport:
             data["willTerminate"] = mode == "hard"
             data["configDeleted"] = mode == "hard"
             data["logsDeleted"] = mode == "hard"
+            data["ipswCacheCleared"] = mode == "hard"
             return _json_response(data, 200)
 
         # Exact match
@@ -330,7 +417,7 @@ def runner() -> CliRunner:
     """Provide a Typer CLI test runner.
 
     Returns:
-        A CliRunner instance with mixed stderr disabled.
+        A CliRunner instance with separate stdout and stderr capture.
     """
     return CliRunner()
 
@@ -343,6 +430,18 @@ def mock_transport() -> httpx.MockTransport:
         An httpx.MockTransport.
     """
     return _build_transport()
+
+
+def patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
+    """Use the same mock backend for submissions and status reads."""
+    for client_type in (httpx.Client, httpx.AsyncClient):
+        original_init = client_type.__init__
+
+        def patched_init(self: Any, _init: Any = original_init, **kwargs: Any) -> None:
+            kwargs["transport"] = transport
+            _init(self, **kwargs)
+
+        monkeypatch.setattr(client_type, "__init__", patched_init)
 
 
 @pytest.fixture
@@ -364,14 +463,7 @@ def invoke(
     monkeypatch.setenv("JEBALLTO_BASE_URL", "http://test:8011/v1")
     monkeypatch.setenv("JEBALLTO_TOKEN", "test-token")
 
-    # Patch httpx.Client to always inject our mock transport
-    _orig_httpx_init = httpx.Client.__init__
-
-    def _patched_httpx_init(self: Any, **kwargs: Any) -> None:
-        kwargs["transport"] = mock_transport
-        _orig_httpx_init(self, **kwargs)
-
-    monkeypatch.setattr(httpx.Client, "__init__", _patched_httpx_init)
+    patch_httpx_transport(monkeypatch, mock_transport)
 
     def _invoke(args: list[str], **kwargs: Any) -> Any:
         return runner.invoke(app, args, **kwargs)

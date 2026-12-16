@@ -44,12 +44,14 @@ class APIError(Exception):
         status_code: int,
         code: str,
         message: str,
-        details: dict[str, str] | None = None,
+        details: dict[str, Any] | None = None,
+        payload: JSONValue = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.payload = payload
         super().__init__(message)
 
     def __str__(self) -> str:
@@ -78,13 +80,13 @@ class JeballtoClient:
         if settings.token:
             headers["Authorization"] = f"Bearer {settings.token}"
 
-        self._client = httpx.Client(
-            base_url=settings.base_url,
-            timeout=settings.timeout,
-            verify=not settings.insecure,
-            headers=headers,
-            transport=transport,
-        )
+        self._client_options: dict[str, Any] = {
+            "base_url": settings.base_url,
+            "timeout": httpx.Timeout(settings.request_timeout, connect=10.0),
+            "verify": not settings.insecure,
+            "headers": headers,
+        }
+        self._client = httpx.Client(**self._client_options, transport=transport)
 
     # -- context manager ---------------------------------------------------
 
@@ -109,7 +111,7 @@ class JeballtoClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
-        expected_status: int | set[int] | None = None,
+        expected_status: int | set[int] = 200,
         expect_binary: bool = False,
         headers: dict[str, str] | None = None,
         request_timeout: float | None = None,
@@ -127,7 +129,7 @@ class JeballtoClient:
             request_timeout: Optional HTTP transport timeout in seconds.
 
         Returns:
-            Parsed JSON, raw bytes, plain text, or ``None`` for 204 responses.
+            Parsed JSON, raw bytes, or ``None`` for 204 responses.
 
         Raises:
             APIError: On network errors or non-2xx responses.
@@ -143,38 +145,40 @@ class JeballtoClient:
                 "headers": request_headers,
             }
             if request_timeout is not None:
-                kwargs["timeout"] = request_timeout
+                kwargs["timeout"] = httpx.Timeout(request_timeout, connect=10.0)
             response = self._client.request(**kwargs)
-        except httpx.TimeoutException as exc:
-            details = None
-            if request_timeout is not None:
-                details = {"timeout": str(request_timeout)}
-            raise APIError(
+        except httpx.HTTPError as exc:
+            raise self._request_error(exc, request_timeout=request_timeout) from exc
+
+        return self._decode_response(response, expected_status, expect_binary)
+
+    @staticmethod
+    def _request_error(exc: httpx.HTTPError, *, request_timeout: float | None = None) -> APIError:
+        if isinstance(exc, httpx.TimeoutException):
+            return APIError(
                 status_code=0,
                 code="REQUEST_TIMEOUT",
                 message="Request timed out",
-                details=details,
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise APIError(
-                status_code=0,
-                code="NETWORK_ERROR",
-                message=str(exc),
-                details=None,
-            ) from exc
+                details={"timeout": str(request_timeout)} if request_timeout is not None else None,
+            )
+        return APIError(status_code=0, code="NETWORK_ERROR", message=str(exc))
 
-        if response.status_code >= 400:
+    def _decode_response(
+        self,
+        response: httpx.Response,
+        expected_status: int | set[int] = 200,
+        expect_binary: bool = False,
+    ) -> JSONValue:
+        allowed = {expected_status} if isinstance(expected_status, int) else expected_status
+        if response.status_code not in allowed and not 200 <= response.status_code < 300:
             raise self._api_error(response)
-
-        if expected_status is not None:
-            allowed = {expected_status} if isinstance(expected_status, int) else expected_status
-            if response.status_code not in allowed:
-                raise APIError(
-                    status_code=response.status_code,
-                    code="UNEXPECTED_STATUS",
-                    message=(f"Expected status {sorted(allowed)}, got {response.status_code}"),
-                    details=None,
-                )
+        if response.status_code not in allowed:
+            raise APIError(
+                status_code=response.status_code,
+                code="UNEXPECTED_STATUS",
+                message=(f"Expected status {sorted(allowed)}, got {response.status_code}"),
+                details=None,
+            )
 
         if expect_binary:
             return response.content
@@ -183,10 +187,21 @@ class JeballtoClient:
             return None
 
         content_type = response.headers.get("content-type", "")
-        if "application/json" in content_type:
+        media_type = content_type.partition(";")[0].strip().casefold()
+        if media_type != "application/json" and not media_type.endswith("+json"):
+            raise APIError(
+                status_code=response.status_code,
+                code="INVALID_RESPONSE",
+                message=f"Agent returned an unexpected content type: {content_type or 'missing'}",
+            )
+        try:
             return response.json()
-
-        return response.text
+        except ValueError as exc:
+            raise APIError(
+                status_code=response.status_code,
+                code="INVALID_RESPONSE",
+                message="Agent returned malformed JSON",
+            ) from exc
 
     def _api_error(self, response: httpx.Response) -> APIError:
         """Parse an error response into an ``APIError``.
@@ -199,7 +214,7 @@ class JeballtoClient:
         """
         code = f"HTTP_{response.status_code}"
         message = response.reason_phrase or "Request failed"
-        details: dict[str, str] | None = None
+        details: dict[str, Any] | None = None
 
         try:
             payload = response.json()
@@ -219,13 +234,14 @@ class JeballtoClient:
 
                 raw_details = error_obj.get("details")
                 if isinstance(raw_details, dict):
-                    details = {str(k): str(v) for k, v in raw_details.items()}
+                    details = {str(k): v for k, v in raw_details.items()}
 
         return APIError(
             status_code=response.status_code,
             code=code,
             message=message,
             details=details,
+            payload=payload,
         )
 
     # -- health & config ----------------------------------------------------
@@ -970,3 +986,11 @@ class JeballtoClient:
             json_body={"mode": mode},
             params={"confirm": "true"},
         )
+
+    def system_capabilities(self) -> JSONValue:
+        """Get host and feature capabilities.
+
+        Returns:
+            Dict with host capability metadata and feature capability rows.
+        """
+        return self.request("GET", "/system/capabilities")
